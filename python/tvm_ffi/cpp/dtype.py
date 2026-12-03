@@ -58,13 +58,22 @@ ROCM_DTYPE_MAP = {
     "float4_e2m1fn_x2": "__hip_fp4x2_e2m1",
 }
 
+# Zhenwu PPU device-side type names: fp16 -> __half; bf16 -> __ppu_bfloat16.
+SAIL_DTYPE_MAP = {
+    "float16": "__half",
+    "bfloat16": "__ppu_bfloat16",
+}
+
 
 @functools.lru_cache(maxsize=None)
-def _determine_backend_once() -> Literal["cpu", "cuda", "rocm"]:
+def _determine_backend_once() -> Literal["cpu", "cuda", "rocm", "sail"]:
     try:
         import torch  # noqa: PLC0415
         import torch.version  # noqa: PLC0415
 
+        # SAIL torch masquerades as CUDA; torch.version.sail is the authoritative signal.
+        if getattr(torch.version, "sail", None):
+            return "sail"
         if torch.cuda.is_available():
             if torch.version.cuda is not None:
                 return "cuda"
@@ -97,8 +106,10 @@ def to_cpp_dtype(dtype_str: str | Any) -> str:
     if cpp_str is not None:
         return cpp_str
     backend = _determine_backend_once()
-    if backend in ("cuda", "rocm"):
-        dtype_map = CUDA_DTYPE_MAP if backend == "cuda" else ROCM_DTYPE_MAP
+    if backend in ("cuda", "rocm", "sail"):
+        dtype_map = {"cuda": CUDA_DTYPE_MAP, "rocm": ROCM_DTYPE_MAP, "sail": SAIL_DTYPE_MAP}[
+            backend
+        ]
         cpp_str = dtype_map.get(dtype_str)
         if cpp_str is not None:
             return cpp_str

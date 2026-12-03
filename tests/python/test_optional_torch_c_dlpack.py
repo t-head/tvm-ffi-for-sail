@@ -111,6 +111,10 @@ def test_existing_torch_dlpack_api_is_preferred_on_rocm(monkeypatch: pytest.Monk
 
 
 @pytest.mark.skipif(torch is None, reason="torch is not installed")
+@pytest.mark.skipif(
+    torch is not None and getattr(torch.version, "sail", None) is not None,
+    reason="SAIL torch requires --build-with-sail, which this test does not exercise",
+)
 def test_build_torch_c_dlpack_extension() -> None:
     assert torch is not None
     build_script = Path(tvm_ffi.__file__).parent / "utils" / "_build_optional_torch_c_dlpack.py"

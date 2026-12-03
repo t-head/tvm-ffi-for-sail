@@ -45,6 +45,8 @@ cdef extern from "dlpack/dlpack.h":
         kDLHexagon = 16,
         kDLMAIA = 17
         kDLTrn = 18
+        # Zhenwu PPU accelerator, defined by the t-head/dlpack-for-sail fork
+        kDLPPU = 22
 
     ctypedef struct DLDataType:
         uint8_t code

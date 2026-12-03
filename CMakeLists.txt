@@ -25,6 +25,38 @@ option(TVM_FFI_USE_THREADS "Link against threads in shared lib" ON)
 option(TVM_FFI_USE_DL_LIBS "Link against dl libs in shared lib" ON)
 option(TVM_FFI_BACKTRACE_ON_SEGFAULT "Set signal handler to print backtrace on segfault" ON)
 
+# SAIL (Zhenwu PPU) support: the 3rdparty/dlpack submodule tracks the T-HEAD fork
+# (https://github.com/t-head/dlpack-for-sail), which already defines the kDLPPU device type. SAIL
+# mode is auto-detected from the PPU SDK environment (PPU_SDK/PPU_HOME/PPU_PATH, or hgcc on PATH)
+# and can be forced with -DTVM_FFI_USE_SAIL=ON/OFF.
+if (NOT DEFINED TVM_FFI_USE_SAIL)
+  if (DEFINED ENV{PPU_SDK}
+      OR DEFINED ENV{PPU_HOME}
+      OR DEFINED ENV{PPU_PATH}
+  )
+    set(TVM_FFI_USE_SAIL ON)
+  else ()
+    find_program(TVM_FFI_HGCC_PROBE hgcc)
+    if (TVM_FFI_HGCC_PROBE)
+      set(TVM_FFI_USE_SAIL ON)
+    else ()
+      set(TVM_FFI_USE_SAIL OFF)
+    endif ()
+  endif ()
+endif ()
+option(TVM_FFI_USE_SAIL "Build with SAIL (Zhenwu PPU) support" ${TVM_FFI_USE_SAIL})
+
+if (TVM_FFI_USE_SAIL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/dlpack/include/dlpack/dlpack.h"
+       _dlpack_header_text
+  )
+  if (NOT _dlpack_header_text MATCHES "kDLPPU")
+    message(FATAL_ERROR "3rdparty/dlpack does not define kDLPPU; run "
+                        "`git submodule update --init 3rdparty/dlpack` and retry"
+    )
+  endif ()
+endif ()
+
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/Utils/DetectTargetTriple.cmake)
 
 if (TVM_FFI_USE_LIBBACKTRACE)
@@ -57,6 +89,11 @@ target_include_directories(
   tvm_ffi_header INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/dlpack/include>
                            $<INSTALL_INTERFACE:include>
 )
+
+if (TVM_FFI_USE_SAIL)
+  message(STATUS "Setting C++ macro TVM_FFI_USE_SAIL - 1")
+  target_compile_definitions(tvm_ffi_header INTERFACE TVM_FFI_USE_SAIL=1)
+endif ()
 
 # ######### Target: `tvm_ffi_objs` ##########
 
