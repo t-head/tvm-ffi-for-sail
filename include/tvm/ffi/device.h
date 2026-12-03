@@ -51,6 +51,9 @@ TVM_FFI_INLINE static std::optional<DLDeviceType> TryParseDLDeviceType(std::stri
   if (name == "wgpu" || name == "webgpu") return kDLWebGPU;
   if (name == "maia") return kDLMAIA;
   if (name == "trn") return kDLTrn;
+#ifdef TVM_FFI_USE_SAIL
+  if (name == "ppu") return kDLPPU;
+#endif
   return std::nullopt;
 }
 

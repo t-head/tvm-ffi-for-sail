@@ -43,7 +43,7 @@ cpp_source = """
 #include <ATen/Functions.h>
 #include <torch/extension.h>
 
-#ifdef BUILD_WITH_CUDA
+#if defined(BUILD_WITH_CUDA) || defined(BUILD_WITH_SAIL)
 #include <c10/cuda/CUDAStream.h>
 #endif
 #ifdef BUILD_WITH_ROCM
@@ -148,6 +148,9 @@ DLDevice torchDeviceToDLDeviceForDLPackv1(at::Device device) {
     case DeviceType::CUDA:
 #ifdef USE_ROCM
       ctx.device_type = DLDeviceType::kDLROCM;
+#elif defined(USE_SAIL)
+      // SAIL torch masquerades as CUDA; expose the Zhenwu PPU at the DLPack boundary.
+      ctx.device_type = DLDeviceType::kDLPPU;
 #else
       ctx.device_type = DLDeviceType::kDLCUDA;
 #endif
@@ -238,6 +241,11 @@ static Device getATenDeviceForDLPackv1(DLDeviceType type, c10::DeviceIndex index
       return at::Device(DeviceType::CUDA, index);
 #else
       return at::Device(DeviceType::HIP, index);
+#endif
+#ifdef USE_SAIL
+    case DLDeviceType::kDLPPU:
+      // Zhenwu PPU masquerades as CUDA inside torch.
+      return at::Device(DeviceType::CUDA, index);
 #endif
     case DLDeviceType::kDLOneAPI:
       TORCH_CHECK(data != nullptr, "Can't get ATen device for XPU without XPU data.");
@@ -519,6 +527,12 @@ struct TorchDLPackExchangeAPI : public DLPackExchangeAPI {
         return 0;
       }
 #endif
+#ifdef BUILD_WITH_SAIL
+      if (device_type == kDLPPU || device_type == kDLCUDA) {
+        *out_stream = at::cuda::getCurrentCUDAStream(device_id).stream();
+        return 0;
+      }
+#endif
       // For CPU and other devices, return NULL (no stream concept)
       *out_stream = nullptr;
       return 0;
@@ -777,6 +791,11 @@ def main() -> None:  # noqa: PLR0912, PLR0915
         help="Build with ROCm support.",
     )
     parser.add_argument(
+        "--build-with-sail",
+        action="store_true",
+        help="Build with SAIL (Zhenwu PPU) support.",
+    )
+    parser.add_argument(
         "--libname",
         type=str,
         default="auto",
@@ -784,8 +803,8 @@ def main() -> None:  # noqa: PLR0912, PLR0915
     )
 
     args = parser.parse_args()
-    if args.build_with_cuda and args.build_with_rocm:
-        raise ValueError("Cannot enable both CUDA and ROCm at the same time.")
+    if sum([args.build_with_cuda, args.build_with_rocm, args.build_with_sail]) > 1:
+        raise ValueError("Cannot enable more than one of CUDA, ROCm, and SAIL at the same time.")
 
     # resolve build directory
     if args.build_dir is None:
@@ -803,6 +822,8 @@ def main() -> None:  # noqa: PLR0912, PLR0915
             device = "cuda"
         elif args.build_with_rocm:
             device = "rocm"
+        elif args.build_with_sail:
+            device = "sail"
         else:
             device = "cpu"
         suffix = ".dll" if IS_WINDOWS else ".so"
@@ -837,7 +858,12 @@ def main() -> None:  # noqa: PLR0912, PLR0915
         elif args.build_with_rocm:
             cflags.extend(torch.utils.cpp_extension.COMMON_HIP_FLAGS)
             cflags.append("-DBUILD_WITH_ROCM")
-        include_paths.extend(get_torch_include_paths(args.build_with_cuda or args.build_with_rocm))
+        elif args.build_with_sail:
+            # USE_SAIL drives torch's translation; BUILD_WITH_SAIL the addon's own branches.
+            cflags.append("-DUSE_SAIL")
+            cflags.append("-DBUILD_WITH_SAIL")
+        gpu_build = args.build_with_cuda or args.build_with_rocm or args.build_with_sail
+        include_paths.extend(get_torch_include_paths(gpu_build))
 
         # use CXX11 ABI
         if torch.compiled_with_cxx11_abi():
@@ -855,12 +881,12 @@ def main() -> None:  # noqa: PLR0912, PLR0915
         if IS_WINDOWS:
             # On Windows, use .lib format for linking
             ldflags.extend(["c10.lib", "torch.lib", "torch_cpu.lib", "torch_python.lib"])
-            if args.build_with_cuda:
+            if args.build_with_cuda or args.build_with_sail:
                 ldflags.extend(["torch_cuda.lib", "c10_cuda.lib"])
         else:
             # On Unix/macOS, use -l format for linking
             ldflags.extend(["-lc10", "-ltorch", "-ltorch_cpu", "-ltorch_python"])
-            if args.build_with_cuda:
+            if args.build_with_cuda or args.build_with_sail:
                 ldflags.extend(["-ltorch_cuda", "-lc10_cuda"])
 
         # Add Python library linking

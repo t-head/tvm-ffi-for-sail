@@ -594,6 +594,10 @@ const char* DeviceTypeName(int device_type) {
       return "maia";
     case kDLTrn:
       return "trn";
+#ifdef TVM_FFI_USE_SAIL
+    case kDLPPU:
+      return "ppu";
+#endif
     default:
       return "unknown";
   }
