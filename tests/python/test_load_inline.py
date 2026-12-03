@@ -26,6 +26,7 @@ except ImportError:
     torch = None  # ty: ignore[invalid-assignment]
 
 import tvm_ffi.cpp
+from tvm_ffi.cpp.extension import _detect_gpu_backend
 from tvm_ffi.module import Module
 from tvm_ffi.testing import run_with_gpu_lock
 
@@ -152,7 +153,10 @@ def test_load_inline_cpp_build_dir() -> None:
 
 
 @pytest.mark.skipif(
-    torch is None or not torch.cuda.is_available(), reason="Requires torch and CUDA"
+    torch is None
+    or not torch.cuda.is_available()
+    or _detect_gpu_backend() == "sail",
+    reason="Requires torch and CUDA",
 )
 def test_load_inline_cuda() -> None:
     mod: Module = tvm_ffi.cpp.load_inline(
@@ -265,7 +269,10 @@ def test_load_inline_with_env_tensor_allocator() -> None:
 
 
 @pytest.mark.skipif(
-    torch is None or not torch.cuda.is_available(), reason="Requires torch and CUDA"
+    torch is None
+    or not torch.cuda.is_available()
+    or _detect_gpu_backend() == "sail",
+    reason="Requires torch and CUDA",
 )
 def test_load_inline_both() -> None:
     assert torch is not None

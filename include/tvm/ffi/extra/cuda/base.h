@@ -23,11 +23,46 @@
 #ifndef TVM_FFI_EXTRA_CUDA_BASE_H_
 #define TVM_FFI_EXTRA_CUDA_BASE_H_
 
+#if defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+#include <hggc_runtime.h>
+#else
 #include <cuda_runtime.h>
+#endif
 #include <tvm/ffi/error.h>
 
 namespace tvm {
 namespace ffi {
+
+#if defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+#define TVM_FFI_CUDA_GET_DEVICE(device) hggcGetDevice(device)
+#define TVM_FFI_CUDA_SET_DEVICE(device) hggcSetDevice(device)
+#else
+#define TVM_FFI_CUDA_GET_DEVICE(device) cudaGetDevice(device)
+#define TVM_FFI_CUDA_SET_DEVICE(device) cudaSetDevice(device)
+#endif
+
+#if defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+
+/*!
+ * \brief Macro for checking SAIL runtime API errors.
+ *
+ * This macro checks the return value of hggc runtime API calls and throws
+ * a RuntimeError with detailed error information if the call fails.
+ *
+ * \param stmt The hggc runtime API call to check.
+ */
+#define TVM_FFI_CHECK_CUDA_ERROR(stmt)                                              \
+  do {                                                                              \
+    hggcError_t __err = (stmt);                                                     \
+    if (__err != hggcSuccess) {                                                     \
+      const char* __err_name = hggcGetErrorName(__err);                             \
+      const char* __err_str = hggcGetErrorString(__err);                            \
+      TVM_FFI_THROW(RuntimeError) << "CUDA Runtime Error: " << __err_name << " ("   \
+                                  << static_cast<int>(__err) << "): " << __err_str; \
+    }                                                                               \
+  } while (0)
+
+#else
 
 /*!
  * \brief Macro for checking CUDA runtime API errors.
@@ -47,6 +82,8 @@ namespace ffi {
                                   << static_cast<int>(__err) << "): " << __err_str; \
     }                                                                               \
   } while (0)
+
+#endif
 
 /*!
  * \brief A simple 3D dimension type for CUDA kernel launch configuration.

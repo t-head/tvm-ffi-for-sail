@@ -45,6 +45,7 @@ pub enum DLDeviceType {
     kDLTPU = 19,
     kDLTPUHost = 20,
     kDLAscend = 21,
+    kDLPPU = 22,
 }
 
 #[repr(C)]

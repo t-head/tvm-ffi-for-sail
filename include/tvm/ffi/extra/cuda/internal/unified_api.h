@@ -31,6 +31,30 @@
 
 // We only use unified API for cubin launcher for now
 // this name is intentional to avoid confusion of other API usages
+#if defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+
+#ifndef TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+#if HGGCRT_VERSION >= 12080
+// Use Runtime API by default if possible (HGGCRT >= 12.8)
+#define TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API 0
+#else  // if HGGCRT_VERSION < 12080
+#define TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API 1
+#endif
+#else  // if defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API)
+// User explicitly defined the macro, check compatibility
+#if (!(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API)) && (HGGCRT_VERSION < 12080)
+#define _STRINGIFY(x) #x
+#define STR(x) _STRINGIFY(x)
+static_assert(false,
+              "SAIL Runtime API only supported for HGGCRT >= 12.8, got HGGC Runtime version: " STR(
+                  HGGCRT_VERSION));
+#undef STR
+#undef _STRINGIFY
+#endif
+#endif
+
+#else
+
 #ifndef TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
 #if CUDART_VERSION >= 12080
 // Use Runtime API by default if possible (CUDA >= 12.8)
@@ -50,6 +74,8 @@ static_assert(false, "Runtime API only supported for CUDA >= 12.8, got CUDA Runt
 #endif
 #endif
 
+#endif  // TVM_FFI_CUBIN_LAUNCHER_USE_SAIL
+
 namespace tvm {
 namespace ffi {
 namespace cuda_api {
@@ -58,7 +84,43 @@ namespace cuda_api {
 // Section 2: Type Definitions & Macros
 // ===========================================================================
 
-#if TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
+#if TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+
+// Driver API Types
+using StreamHandle = HGstream;
+using DeviceHandle = HGdevice;
+using LibraryHandle = HGlibrary;
+using KernelHandle = HGkernel;
+using LaunchConfig = HGlaunchConfig;
+
+using ResultType = HGresult;
+using LaunchAttrType = HGlaunchAttribute;
+using DeviceAttrType = HGdevice_attribute;
+
+constexpr ResultType kSuccess = HGGC_SUCCESS;
+
+// Driver API Functions
+#define _TVM_FFI_CUDA_FUNC(name) hg##name  // NOLINT(bugprone-reserved-identifier)
+
+#elif defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+
+// Runtime API Types
+using StreamHandle = hggcStream_t;
+using DeviceHandle = int;
+using LibraryHandle = hggcLibrary_t;
+using KernelHandle = hggcKernel_t;
+using LaunchConfig = hggcLaunchConfig_t;
+
+using ResultType = hggcError_t;
+using LaunchAttrType = hggcLaunchAttribute;
+using DeviceAttrType = hggcDeviceAttr;
+
+constexpr ResultType kSuccess = hggcSuccess;
+
+// Runtime API Functions
+#define _TVM_FFI_CUDA_FUNC(name) hggc##name  // NOLINT(bugprone-reserved-identifier)
+
+#elif TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
 
 // Driver API Types
 using StreamHandle = CUstream;
@@ -101,7 +163,13 @@ constexpr ResultType kSuccess = cudaSuccess;
 
 // Helper to get error name/string based on API
 inline void GetErrorString(ResultType err, const char** name, const char** str) {
-#if TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
+#if TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+  hgGetErrorName(err, name);
+  hgGetErrorString(err, str);
+#elif defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+  *name = hggcGetErrorName(err);
+  *str = hggcGetErrorString(err);
+#elif TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
   cuGetErrorName(err, name);
   cuGetErrorString(err, str);
 #else
@@ -141,7 +209,13 @@ inline ResultType GetKernel(KernelHandle* kernel, LibraryHandle library, const c
 }
 
 inline DeviceHandle GetDeviceHandle(int device_id) {
-#if TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
+#if TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+  HGdevice dev;
+  TVM_FFI_CHECK_CUBIN_LAUNCHER_CUDA_ERROR(hgDeviceGet(&dev, device_id));
+  return dev;
+#elif defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+  return device_id;
+#elif TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
   CUdevice dev;
   // Note: We use CHECK here because this conversion usually shouldn't fail if ID is valid
   // and we need to return a value.
@@ -155,7 +229,13 @@ inline DeviceHandle GetDeviceHandle(int device_id) {
 inline ResultType LaunchKernel(KernelHandle kernel, void** args, tvm::ffi::dim3 grid,
                                tvm::ffi::dim3 block, StreamHandle stream,
                                uint32_t dyn_smem_bytes = 0) {
-#if TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
+#if TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+  return hgLaunchKernel(reinterpret_cast<HGfunction>(kernel), grid.x, grid.y, grid.z, block.x,
+                        block.y, block.z, dyn_smem_bytes, stream, args, nullptr);
+#elif defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+  return hggcLaunchKernel(reinterpret_cast<const void*>(kernel), {grid.x, grid.y, grid.z},
+                          {block.x, block.y, block.z}, args, dyn_smem_bytes, stream);
+#elif TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
   return cuLaunchKernel(reinterpret_cast<CUfunction>(kernel), grid.x, grid.y, grid.z, block.x,
                         block.y, block.z, dyn_smem_bytes, stream, args, nullptr);
 #else
@@ -165,7 +245,16 @@ inline ResultType LaunchKernel(KernelHandle kernel, void** args, tvm::ffi::dim3 
 }
 
 inline ResultType GetKernelSharedMem(KernelHandle kernel, int& out, DeviceHandle device) {
-#if TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
+#if TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+  return hgKernelGetAttribute(&out, HG_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, kernel, device);
+#elif defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+  hggcFuncAttributes func_attr;
+  hggcError_t err = hggcFuncGetAttributes(&func_attr, kernel);
+  if (err == hggcSuccess) {
+    out = func_attr.sharedSizeBytes;
+  }
+  return err;
+#elif TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
   return cuKernelGetAttribute(&out, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, kernel, device);
 #else
   cudaFuncAttributes func_attr;
@@ -179,7 +268,13 @@ inline ResultType GetKernelSharedMem(KernelHandle kernel, int& out, DeviceHandle
 
 inline ResultType SetKernelMaxDynamicSharedMem(KernelHandle kernel, int shmem,
                                                DeviceHandle device) {
-#if TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
+#if TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+  return hgKernelSetAttribute(HG_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, shmem, kernel,
+                              device);
+#elif defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+  return hggcKernelSetAttributeForDevice(kernel, hggcFuncAttributeMaxDynamicSharedMemorySize, shmem,
+                                         device);
+#elif TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
   return cuKernelSetAttribute(CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, shmem, kernel,
                               device);
 #else
@@ -200,7 +295,11 @@ inline ResultType SetKernelMaxDynamicSharedMem(KernelHandle kernel, int shmem,
  * \return Result code.
  */
 inline ResultType LaunchKernelEx(KernelHandle kernel, void** args, const LaunchConfig& config) {
-#if TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
+#if TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+  return hgLaunchKernelEx(&config, reinterpret_cast<HGfunction>(kernel), args, nullptr);
+#elif defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+  return hggcLaunchKernelExC(&config, reinterpret_cast<const void*>(kernel), args);
+#elif TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
   return cuLaunchKernelEx(&config, reinterpret_cast<CUfunction>(kernel), args, nullptr);
 #else
   return cudaLaunchKernelExC(&config, reinterpret_cast<const void*>(kernel), args);
@@ -224,7 +323,41 @@ inline ResultType ConstructLaunchConfig(KernelHandle kernel, StreamHandle stream
                                         uint32_t smem_size, tvm::ffi::dim3 grid,
                                         tvm::ffi::dim3 block, int cluster_dim, LaunchConfig& config,
                                         LaunchAttrType& attr) {
-#if TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
+#if TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+  config.gridDimX = grid.x;
+  config.gridDimY = grid.y;
+  config.gridDimZ = grid.z;
+  config.blockDimX = block.x;
+  config.blockDimY = block.y;
+  config.blockDimZ = block.z;
+  config.sharedMemBytes = smem_size;
+  config.hStream = stream;
+  config.numAttrs = 0;
+  config.attrs = nullptr;
+
+  if (cluster_dim > 1) {
+    attr.id = HG_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION;
+    attr.value.clusterDim.x = static_cast<unsigned>(cluster_dim);
+    attr.value.clusterDim.y = 1;
+    attr.value.clusterDim.z = 1;
+    config.attrs = &attr;
+    config.numAttrs = 1;
+  }
+#elif defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+  config.gridDim = {grid.x, grid.y, grid.z};
+  config.blockDim = {block.x, block.y, block.z};
+  config.dynamicSmemBytes = smem_size;
+  config.stream = stream;
+  config.numAttrs = 0;
+  config.attrs = nullptr;
+
+  if (cluster_dim > 1) {
+    attr.id = hggcLaunchAttributeClusterDimension;
+    attr.val.clusterDim = {static_cast<unsigned>(cluster_dim), 1, 1};
+    config.attrs = &attr;
+    config.numAttrs = 1;
+  }
+#elif TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
   config.gridDimX = grid.x;
   config.gridDimY = grid.y;
   config.gridDimZ = grid.z;
@@ -264,7 +397,11 @@ inline ResultType ConstructLaunchConfig(KernelHandle kernel, StreamHandle stream
 
 // Additional wrappers for device operations used in CubinLauncher
 inline ResultType GetDeviceCount(int* count) {
-#if TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
+#if TVM_FFI_CUBIN_LAUNCHER_USE_SAIL_DRIVER_API
+  return hgDeviceGetCount(count);
+#elif defined(TVM_FFI_CUBIN_LAUNCHER_USE_SAIL)
+  return hggcGetDeviceCount(count);
+#elif TVM_FFI_CUBIN_LAUNCHER_USE_DRIVER_API
   return cuDeviceGetCount(count);
 #else
   return cudaGetDeviceCount(count);

@@ -95,6 +95,42 @@ function (add_tvm_ffi_fatbin target_name)
 endfunction ()
 
 # ~~~
+# add_tvm_ffi_hgfb(<target_name> SOURCE <source_file> [ARCH <ppu_XX,...>])
+#
+# Compile an HG (HGGC) source file into a device-only .hgfb fatbin with the
+# hgcc driver (located via PATH). ARCH is an optional comma-separated arch
+# list passed as one --gpu-architecture flag; omitted to use the hgcc default.
+# ~~~
+function (add_tvm_ffi_hgfb target_name)
+  cmake_parse_arguments(ARG "" "SOURCE;ARCH" "" ${ARGN})
+  if (NOT ARG_SOURCE)
+    message(FATAL_ERROR "add_tvm_ffi_hgfb: SOURCE file is required")
+  endif ()
+
+  find_program(HGCC_EXECUTABLE hgcc)
+  if (NOT HGCC_EXECUTABLE)
+    message(FATAL_ERROR "add_tvm_ffi_hgfb: hgcc not found on PATH "
+                        "(source the SAIL SDK envsetup.sh with 'ppu' mode)")
+  endif ()
+
+  set(hgcc_flags --fatbin)
+  if (ARG_ARCH)
+    list(APPEND hgcc_flags "--gpu-architecture=${ARG_ARCH}")
+  endif ()
+
+  get_filename_component(src_abs "${ARG_SOURCE}" ABSOLUTE)
+  set(out_bin "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.hgfb")
+  add_custom_command(
+    OUTPUT "${out_bin}"
+    COMMAND ${HGCC_EXECUTABLE} ${hgcc_flags} -o "${out_bin}" "${src_abs}"
+    DEPENDS "${src_abs}"
+    COMMENT "Generating ${target_name}.hgfb with hgcc"
+    VERBATIM
+  )
+  add_custom_target(${target_name} ALL DEPENDS "${out_bin}")
+endfunction ()
+
+# ~~~
 # tvm_ffi_embed_bin_into(<target_name>
 #                        SYMBOL <symbol_name>
 #                        BIN <cubin_or_fatbin>)

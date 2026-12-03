@@ -32,13 +32,14 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal
 
+from tvm_ffi.cpp.hgcc import convert_nvcc_flags_to_hgcc, cuda_arch_to_ppu
 from tvm_ffi.libinfo import find_dlpack_include_path, find_include_path, find_libtvm_ffi
 from tvm_ffi.module import Module, load_module
 from tvm_ffi.utils import FileLock
 
 IS_WINDOWS = sys.platform == "win32"
-BACKEND_STR = Literal["cuda", "hip", "sycl"]
-_BACKENDS = ("cuda", "hip", "sycl")
+BACKEND_STR = Literal["cuda", "hip", "sycl", "sail"]
+_BACKENDS = ("cuda", "hip", "sycl", "sail")
 
 logger = logging.getLogger(__name__)
 
@@ -59,15 +60,18 @@ def _find_compiler(name: str, *home_vars: str) -> str | None:
 
 @functools.lru_cache
 def _detect_gpu_backend() -> BACKEND_STR:
-    """Auto-detect whether to use CUDA, HIP (ROCm), or SYCL, defaulting to CUDA.
+    """Auto-detect whether to use CUDA, HIP (ROCm), SYCL, or SAIL (Zhenwu PPU), defaulting to CUDA.
 
     Resolution order: the ``TVM_FFI_GPU_BACKEND`` override, then PyTorch build
-    signals (``torch.version.hip`` / ``torch.version.cuda`` / ``torch.version.xpu``), then a discoverable
-    ``hipcc`` when no ``nvcc`` can be found. Compilers are resolved from ``PATH``
-    and from the ``CUDA_HOME``/``CUDA_PATH`` and ``ROCM_HOME``/``ROCM_PATH``
+    signals (``torch.version.hip`` / ``torch.version.sail`` / ``torch.version.cuda`` /
+    ``torch.version.xpu``), then a discoverable ``hipcc``/``hgcc`` when no ``nvcc`` can be
+    found. Compilers are resolved from ``PATH`` and from the ``CUDA_HOME``/``CUDA_PATH``,
+    ``ROCM_HOME``/``ROCM_PATH`` and ``PPU_SDK``/``PPU_HOME``/``PPU_PATH``
     toolkit homes, so an env-specified CUDA install is honored even when ``nvcc``
     is off ``PATH``. The mere existence of ``/opt/rocm`` is not treated as
     evidence of HIP. SYCL is never inferred from the presence of ``icpx`` alone.
+    ``torch.version.sail`` takes priority over ``torch.version.cuda``: SAIL builds
+    of PyTorch masquerade as CUDA.
     """
     backend = os.environ.get("TVM_FFI_GPU_BACKEND", "").lower()
     if backend in _BACKENDS:
@@ -78,6 +82,9 @@ def _detect_gpu_backend() -> BACKEND_STR:
         version = getattr(torch, "version", None)
         if getattr(version, "hip", None):
             return "hip"
+        if getattr(version, "sail", None):
+            # SAIL torch masquerades as CUDA; torch.version.sail is the authoritative signal.
+            return "sail"
         if getattr(version, "cuda", None):
             return "cuda"
         if getattr(version, "xpu", None):
@@ -88,6 +95,10 @@ def _detect_gpu_backend() -> BACKEND_STR:
         _find_compiler("hipcc", "ROCM_HOME", "ROCM_PATH") is not None
     ):
         return "hip"
+    if _find_compiler("nvcc", "CUDA_HOME", "CUDA_PATH") is None and (
+        _find_compiler("hgcc", "PPU_SDK", "PPU_HOME", "PPU_PATH") is not None
+    ):
+        return "sail"
     return "cuda"
 
 
@@ -96,7 +107,7 @@ def _resolve_gpu_backend(backend: str | None) -> BACKEND_STR:
         if backend in _BACKENDS:
             return backend  # type: ignore[return-value]
         raise ValueError(
-            f"Invalid backend: {backend}. Supported backends are 'cuda', 'hip', and 'sycl'."
+            f"Invalid backend: {backend}. Supported backends are 'cuda', 'hip', 'sycl' and 'sail'."
         )
     return _detect_gpu_backend()
 
@@ -268,6 +279,52 @@ def _find_rocm_home() -> str:
                     "Could not find ROCm installation. Please set ROCM_HOME environment variable."
                 )
     return rocm_home
+
+
+@functools.lru_cache
+def _find_ppu_home() -> str:
+    """Find the SAIL SDK install path."""
+    # Guess #1: check environment variables
+    ppu_home = os.environ.get("PPU_SDK") or os.environ.get("PPU_HOME") or os.environ.get("PPU_PATH")
+    if ppu_home is None:
+        # Guess #2: find hgcc in PATH and resolve the SDK home from it
+        hgcc_path = shutil.which("hgcc")
+        if hgcc_path is not None:
+            ppu_home = str(Path(hgcc_path).resolve().parent.parent)
+        else:
+            raise RuntimeError(
+                "Could not find the SAIL SDK installation. Please source the SDK envsetup.sh "
+                "with the 'ppu' mode or set the PPU_SDK environment variable."
+            )
+    return ppu_home
+
+
+def _probe_ppu_device_arch() -> str | None:
+    """Read the current Zhenwu PPU device arch via the torch masquerade; None if unavailable."""
+    try:
+        import torch  # noqa: PLC0415
+    except Exception:
+        return None
+    try:
+        if not torch.cuda.is_available():
+            return None
+        major, minor = torch.cuda.get_device_capability(0)
+        return cuda_arch_to_ppu(f"{major}.{minor}")
+    except Exception:
+        return None
+
+
+def _get_sail_target() -> list[str]:
+    """Get the SAIL target architecture flags (--gpu-architecture=ppu_XX)."""
+    if "TVM_FFI_SAIL_ARCH_LIST" in os.environ:
+        arch_list = os.environ["TVM_FFI_SAIL_ARCH_LIST"].split()
+        archs = [cuda_arch_to_ppu(arch) for arch in arch_list]
+        return [f"--gpu-architecture={','.join(dict.fromkeys(archs))}"]
+    # No headless probe exists; compile for all Zhenwu PPU arches when no device is reachable.
+    arch = _probe_ppu_device_arch()
+    if arch is not None:
+        return [f"--gpu-architecture={arch}"]
+    return ["--gpu-architecture=ppu_10,ppu_15"]
 
 
 def _get_rocm_target() -> list[str]:
@@ -449,12 +506,14 @@ def _generate_ninja_build(  # noqa: PLR0915, PLR0912
         raise NotImplementedError("The sycl backend is not yet supported on Windows")
     with_hip = backend == "hip"
     with_cuda = backend == "cuda"
-    with_backend = with_hip or with_cuda or has_cuda_sources
-    if has_cuda_sources and not (with_hip or with_cuda):
+    with_sail = backend == "sail"
+    with_backend = with_hip or with_cuda or with_sail or has_cuda_sources
+    if has_cuda_sources and not (with_hip or with_cuda or with_sail):
         # Auto-detect backend from available GPU
         detected = _resolve_gpu_backend(None)
         with_hip = detected == "hip"
         with_cuda = detected == "cuda"
+        with_sail = detected == "sail"
 
     default_include_paths = [find_include_path(), find_dlpack_include_path()]
     tvm_ffi_lib = Path(find_libtvm_ffi())
@@ -518,14 +577,41 @@ def _generate_ninja_build(  # noqa: PLR0915, PLR0912
                 "-L{}".format(str(Path(_find_cuda_home()) / "lib64")),
                 "-lcudart",  # cuda runtime library
             ]
+        if with_sail:
+            ppu_home = _find_ppu_home()
+            default_cuda_cflags = ["-Xcompiler", "-fPIC", *default_cuda_cflags]
+            # The first macro selects the hggc API in the launcher headers; the second
+            # enables the kDLPPU branches in the core headers.
+            sail_defines = ["-DTVM_FFI_CUBIN_LAUNCHER_USE_SAIL", "-DTVM_FFI_USE_SAIL"]
+            default_cflags += sail_defines
+            default_cxxflags += sail_defines
+            default_cuda_cflags += sail_defines
+            # plain g++ cannot find the SDK headers on its own.
+            default_include_paths.append(str(Path(ppu_home) / "include"))
+            user_supplied_arch = any(
+                # Normalize both "--gpu-architecture=ppu_15" and "-gencode arch=..." forms.
+                flag.strip().split()[0].split("=")[0]
+                in ("-gencode", "--gpu-code", "--gpu-architecture", "-arch")
+                for flag in extra_cuda_cflags
+            )
+            if not user_supplied_arch:
+                default_cuda_cflags += _get_sail_target()
+            default_ldflags += [
+                f"-L{Path(ppu_home) / 'lib'}",
+                "-lhggc",  # hggc driver library
+                "-lhggcrt1",  # hggc runtime library
+            ]
 
     extra_cflags_list = [flag.strip() for flag in extra_cflags]
     cflags = default_cflags + extra_cflags_list
     cxxflags = default_cxxflags + extra_cflags_list
+    extra_cuda_cflags_list = [flag.strip() for flag in extra_cuda_cflags]
+    if with_sail:
+        extra_cuda_cflags_list = convert_nvcc_flags_to_hgcc(extra_cuda_cflags_list)
     if with_sycl:
         # SYCL device code is compiled by the C++ rule
-        cxxflags += [flag.strip() for flag in extra_cuda_cflags]
-    cuda_cflags = default_cuda_cflags + [flag.strip() for flag in extra_cuda_cflags]
+        cxxflags += extra_cuda_cflags_list
+    cuda_cflags = default_cuda_cflags + extra_cuda_cflags_list
     ldflags = default_ldflags + [flag.strip() for flag in extra_ldflags]
     include_paths = default_include_paths + [
         str(Path(path).resolve()) for path in extra_include_paths
@@ -555,6 +641,8 @@ def _generate_ninja_build(  # noqa: PLR0915, PLR0912
             ninja.append("nvcc = {}".format(str(Path(_find_rocm_home()) / "bin" / "hipcc")))
         if with_cuda:
             ninja.append("nvcc = {}".format(str(Path(_find_cuda_home()) / "bin" / "nvcc")))
+        if with_sail:
+            ninja.append("nvcc = {}".format(str(Path(_find_ppu_home()) / "bin" / "hgcc")))
         ninja.append("cuda_cflags = {}".format(" ".join(cuda_cflags)))
     ninja.append("ldflags = {}".format(" ".join(ldflags)))
 
@@ -978,8 +1066,9 @@ def build_inline(  # noqa: PLR0913
         See the `examples/cubin_launcher` directory for examples how to use cubin launcher to launch CUBIN kernels in TVM-FFI.
 
     backend
-        The GPU backend to use. It can be "cuda", "hip", or "sycl".
+        The GPU backend to use. It can be "cuda", "hip", "sycl", or "sail".
         If not specified, the backend will be automatically determined based on the available GPU and the provided source code.
+        When the ``sail`` backend is selected, the sources are compiled with ``hgcc`` from the SAIL SDK.
 
     output
         Output filename that determines the build type from its extension. When ``None``
@@ -1210,8 +1299,9 @@ def load_inline(  # noqa: PLR0913
         for the duration of the process.
 
     backend
-        The GPU backend to use. It can be "cuda", "hip", or "sycl".
+        The GPU backend to use. It can be "cuda", "hip", "sycl", or "sail".
         If not specified, the backend will be automatically determined based on the available GPU and the provided source code.
+        When the ``sail`` backend is selected, the sources are compiled with ``hgcc`` from the SAIL SDK.
 
     Returns
     -------
@@ -1375,7 +1465,7 @@ def build(  # noqa: PLR0913
         specify the cache directory.
 
     backend
-        The GPU backend to use. It can be "cuda", "hip", or "sycl".
+        The GPU backend to use. It can be "cuda", "hip", "sycl", or "sail".
         If not specified, the backend will be automatically determined based on the available GPU and the provided source code.
 
     output
@@ -1535,7 +1625,7 @@ def load(  # noqa: PLR0913
         for the duration of the process.
 
     backend
-        The GPU backend to use. It can be "cuda", "hip", or "sycl".
+        The GPU backend to use. It can be "cuda", "hip", "sycl", or "sail".
         If not specified, the backend will be automatically determined based on the available GPU and the provided source code.
 
     Returns

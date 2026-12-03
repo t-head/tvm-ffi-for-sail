@@ -47,6 +47,9 @@ logger = logging.getLogger(__name__)
 
 def _torch_extension_device(torch_module: Any) -> str:
     """Return the torch backend name used in the optional extension library name."""
+    if getattr(torch_module.version, "sail", None) is not None:
+        # SAIL torch masquerades as CUDA; torch.version.sail is the authoritative signal.
+        return "sail"
     if torch_module.cuda.is_available():
         if getattr(torch_module.version, "cuda", None) is not None:
             return "cuda"
@@ -166,6 +169,8 @@ def load_torch_c_dlpack_extension() -> Any:  # noqa: PLR0912, PLR0915
                 args.append("--build-with-cuda")
             elif device == "rocm":
                 args.append("--build-with-rocm")
+            elif device == "sail":
+                args.append("--build-with-sail")
 
             # use capture_output to reduce noise when building the torch c dlpack addon
             result = subprocess.run(args, check=False, capture_output=True)

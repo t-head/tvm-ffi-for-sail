@@ -48,7 +48,11 @@ class Tensor;
 inline bool IsDirectAddressDevice(const DLDevice& device) {
   return device.device_type <= kDLCUDAHost || device.device_type == kDLCUDAManaged ||
          device.device_type == kDLROCM || device.device_type == kDLROCMHost ||
-         device.device_type == kDLOneAPI;
+         device.device_type == kDLOneAPI
+#ifdef TVM_FFI_USE_SAIL
+         || device.device_type == kDLPPU  // Zhenwu PPU device memory is directly addressable.
+#endif
+      ;
 }
 
 /*!

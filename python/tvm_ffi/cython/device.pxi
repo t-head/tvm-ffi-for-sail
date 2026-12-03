@@ -66,6 +66,7 @@ class DLDeviceType(IntEnum):
     kDLTPU = 19
     kDLTPUHost = 20
     kDLAscend = 21
+    kDLPPU = 22
 
 
 cdef class Device:
@@ -118,6 +119,7 @@ cdef class Device:
       DLDeviceType.kDLTPU: "tpu",
       DLDeviceType.kDLTPUHost: "tpu_host",
       DLDeviceType.kDLAscend: "ascend",
+      DLDeviceType.kDLPPU: "ppu",
     }
 
     _DEVICE_NAME_TO_TYPE = {
@@ -140,6 +142,7 @@ cdef class Device:
         "tpu": DLDeviceType.kDLTPU,
         "tpu_host": DLDeviceType.kDLTPUHost,
         "ascend": DLDeviceType.kDLAscend,
+        "ppu": DLDeviceType.kDLPPU,
     }
 
     def __init__(self, device_type: str | int, index: Optional[Integral] = None) -> None:

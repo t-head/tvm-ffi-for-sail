@@ -55,6 +55,9 @@ TVM_FFI_INLINE static std::optional<DLDeviceType> TryParseDLDeviceType(std::stri
   if (name == "tpu") return kDLTPU;
   if (name == "tpu_host") return kDLTPUHost;
   if (name == "ascend") return kDLAscend;
+#ifdef TVM_FFI_USE_SAIL
+  if (name == "ppu") return kDLPPU;
+#endif
   return std::nullopt;
 }
 

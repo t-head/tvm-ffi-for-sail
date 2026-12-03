@@ -29,9 +29,10 @@ namespace tvm {
 namespace ffi {
 
 /*!
- * \brief CUDA Device Guard. On construction, it calls `cudaGetDevice` to set the CUDA device to
- * target index, and stores the original current device index. And on destruction, it sets the
- * current CUDA device back to original device index.
+ * \brief CUDA Device Guard. On construction, it queries the current device
+ * (cudaGetDevice, or hggcGetDevice under TVM_FFI_CUBIN_LAUNCHER_USE_SAIL) to set
+ * the CUDA device to target index, and stores the original current device index.
+ * And on destruction, it sets the current CUDA device back to original device index.
  *
  * Example usage:
  * \code{.cpp}
@@ -49,9 +50,9 @@ struct CUDADeviceGuard {
    */
   explicit CUDADeviceGuard(int device_index) {
     target_device_index_ = device_index;
-    TVM_FFI_CHECK_CUDA_ERROR(cudaGetDevice(&original_device_index_));
+    TVM_FFI_CHECK_CUDA_ERROR(TVM_FFI_CUDA_GET_DEVICE(&original_device_index_));
     if (target_device_index_ != original_device_index_) {
-      TVM_FFI_CHECK_CUDA_ERROR(cudaSetDevice(device_index));
+      TVM_FFI_CHECK_CUDA_ERROR(TVM_FFI_CUDA_SET_DEVICE(device_index));
     }
   }
 
@@ -60,7 +61,7 @@ struct CUDADeviceGuard {
    */
   ~CUDADeviceGuard() noexcept(false) {
     if (original_device_index_ != target_device_index_) {
-      TVM_FFI_CHECK_CUDA_ERROR(cudaSetDevice(original_device_index_));
+      TVM_FFI_CHECK_CUDA_ERROR(TVM_FFI_CUDA_SET_DEVICE(original_device_index_));
     }
   }
 
